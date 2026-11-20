@@ -832,6 +832,7 @@
       <Filter>Assets</Filter>
     </None>
     <None Include="Assets\Shader\d3d11_vertex.fxc" />
+    <None Include="Assets\Shader\d3d11_yuv420_pixel.fxc" />
     <None Include="Assets\Shader\d3d11_yuv420_pixel_array.fxc" />
     <None Include="Assets\Shader\d3d11_pyrowave_pixel.fxc" />
   </ItemGroup>
