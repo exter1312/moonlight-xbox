@@ -138,7 +138,13 @@ namespace moonlight_xbox_dx {
 	void FFMpegDecoder::trySetupDirectSampleFramesContext(AVCodecContext *avctx) {
 		m_directSampling.store(false, std::memory_order_release);
 
-		//return; // uncomment to test CopySubresourceRegion1 method
+		// (Xbox One tearing turned out to be frames used before their GPU decode finished; that is handled
+		// by WaitForDecodeGpu(), so direct sampling stays enabled here.)
+		// At 4K on Xbox One the wait alone isn't enough (stale/old surfaces show up), so use the copy path there.
+		if (IsXboxOne() && avctx->height >= 2160) {
+			Utils::Log("Direct sampling disabled on Xbox One at 4K: using copy path\n");
+			return;
+		}
 
 		AVBufferRef *frames_ref = nullptr;
 		int err = avcodec_get_hw_frames_parameters(avctx, avctx->hw_device_ctx, AV_PIX_FMT_D3D11, &frames_ref);
@@ -264,7 +270,50 @@ namespace moonlight_xbox_dx {
 		return 0;
 	}
 
+	// Xbox One: block until the GPU has finished all work submitted so far (i.e. this frame's decode).
+	// Without this the renderer can copy a surface whose decode is still in progress: the top shows the
+	// new frame, the bottom still holds an older frame that used the same pool surface (looks like tearing).
+	void FFMpegDecoder::WaitForDecodeGpu() {
+		auto *dev = m_deviceResources->GetD3DDevice();
+		auto *ctx = m_deviceResources->GetD3DDeviceContext();
+		{
+			std::lock_guard<std::recursive_mutex> guard(m_mutex);
+			if (!m_decodeDoneQuery) {
+				D3D11_QUERY_DESC desc = { D3D11_QUERY_EVENT, 0 };
+				if (FAILED(dev->CreateQuery(&desc, &m_decodeDoneQuery))) {
+					m_decodeDoneQuery = nullptr;
+					return;
+				}
+			}
+			ctx->End(m_decodeDoneQuery);
+			ctx->Flush();
+		}
+
+		const int64_t start = QpcNow();
+		for (;;) {
+			HRESULT hr;
+			{
+				std::lock_guard<std::recursive_mutex> guard(m_mutex);
+				hr = ctx->GetData(m_decodeDoneQuery, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+			}
+			if (hr != S_FALSE) break;
+			const double waitedMs = QpcToMs(QpcNow() - start);
+			if (waitedMs > 20.0) {
+				static int s_timeouts = 0;
+				if ((++s_timeouts % 60) == 1) Utils::Logf("WaitForDecodeGpu: timeout (count %d)\n", s_timeouts);
+				break; // never stall the stream on a slow/stuck query
+			}
+			// Spin briefly for low latency, then sleep so a long wait doesn't starve other threads (audio)
+			if (waitedMs < 2.0) SwitchToThread();
+			else Sleep(1);
+		}
+	}
+
 	void FFMpegDecoder::Cleanup() {
+		if (m_decodeDoneQuery) {
+			m_decodeDoneQuery->Release();
+			m_decodeDoneQuery = nullptr;
+		}
 		avcodec_free_context(&decoder_ctx);
 		if (ffmpeg_buffer != NULL) {
 			free(ffmpeg_buffer);
@@ -374,6 +423,11 @@ namespace moonlight_xbox_dx {
 				Utils::Logf("avcodec_receive_frame failed: %s\n", ffmpegError);
 				av_frame_free(&frame);
 				return DR_NEED_IDR;
+			}
+
+			// Make sure the hardware decode of this frame has actually finished before the renderer may use it
+			if (IsXboxOne()) {
+				WaitForDecodeGpu();
 			}
 
 			// Capture a frame timestamp to measuring pacing delay
