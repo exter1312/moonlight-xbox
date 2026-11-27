@@ -296,6 +296,8 @@ void moonlight_xbox_dxMain::StartRenderLoop() {
 
 					// lock is required around Present
 					auto guard = FFMpegDecoder::Lock();
+					// We woke a bit early so the lock could be taken before the vblank; finish the wait here
+					Pacer::instance().sleepUntilPresentTime();
 					m_deviceResources->Present();
 					FrameMark;
 				}

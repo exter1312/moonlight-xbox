@@ -550,7 +550,7 @@ void DX::DeviceResources::Present()
 	ZoneScoped;
 	int64_t beforePresentQpc = QpcNow();
 
-	HRESULT hr = m_swapChain->Present(0, 0);
+	HRESULT hr = m_swapChain->Present(Pacer::instance().presentSyncInterval(), 0);
 
 	if (hr == S_OK) {
 		UINT presentID;

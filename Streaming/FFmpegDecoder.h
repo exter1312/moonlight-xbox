@@ -97,6 +97,8 @@ class FFMpegDecoder {
 	void EnqueueCaptureTask(std::function<void()> work); // caller holds m_CaptureQueueMutex
 	void DrainCaptureQueue();
 	void StopRecordingFromWriter();
+	void WaitForDecodeGpu();
+	ID3D11Query *m_decodeDoneQuery = nullptr;
 
 	// Consumer side, only ever touched by the serialized capture task chain.
 	bool CaptureOpen();

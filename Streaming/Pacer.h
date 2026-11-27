@@ -77,6 +77,10 @@ class Pacer {
 	void waitForFrame(double timeoutMs);
 	bool renderOnMainThread(std::shared_ptr<moonlight_xbox_dx::VideoRenderer> &sceneRenderer);
 	bool waitBeforePresent(int64_t deadline);
+	// Sleep the remaining time to the vblank (+ small offset); call with the ffmpeg/D3D lock held
+	void sleepUntilPresentTime();
+	// Sync interval for IDXGISwapChain::Present (currently always 0, presents are timed by the pacer)
+	UINT presentSyncInterval() const;
 	int64_t getCurrentFramePts();
 	int64_t getNextVBlankQpc(int64_t *now);
 	void submitFrame(AVFrame *frame);

@@ -35,6 +35,17 @@
 constexpr int FRAME_QUEUE_LOW = 1;
 constexpr int FRAME_QUEUE_HIGH = 3;
 
+// Present this long AFTER the predicted vblank (<= 60fps). On Xbox One the flip happens immediately
+// regardless of SyncInterval, so presenting even slightly before the vblank tears the bottom rows of the
+// previous frame. A small positive offset lands the flip inside the vertical blanking interval (~0.6 ms
+// at 60 Hz CEA timings) instead.
+constexpr double PRESENT_AFTER_VBLANK_MS = 0.2;
+
+// Present() must hold the ffmpeg/D3D lock, which the decoder can hold for several ms while submitting a
+// frame. Wake this long before the vblank so the lock is acquired early, then sleep the rest with the lock
+// held (sleepUntilPresentTime) so the flip isn't pushed into the middle of scanout.
+constexpr double PRESENT_LOCK_LEAD_MS = 2.0;
+
 using steady_clock = std::chrono::steady_clock;
 using namespace moonlight_xbox_dx;
 
@@ -378,19 +389,45 @@ bool Pacer::waitBeforePresent(int64_t target) {
 	if (!running()) return false;
 
 	int64_t now = QpcNow();
-	if (target <= 0) {
+	// The deadline is computed at the top of the render loop. In Immediate mode we may have waited for a
+	// new frame past it; presenting right away would flip mid-scanout (tearing on Xbox One). Re-target the
+	// next vblank instead, like the pre-1.18 pacer did.
+	if (target <= now) {
 		target = getNextVBlankQpc(&now);
 	}
 
+	// Store the real vblank target so the drift estimate in updateFrameStats() is unaffected by the lead.
 	m_LastSyncTarget.store(target, std::memory_order_release);
 
-	if (target > now) {
-		FQLog("waitBeforePresent(): waiting %.3fms\n", QpcToMs(target - now));
-		SleepUntilQpc(target);
+	int64_t wakeAt = target;
+	if (m_StreamFps <= 60) {
+		wakeAt -= MsToQpc(PRESENT_LOCK_LEAD_MS);
+	}
+
+	if (wakeAt > now) {
+		FQLog("waitBeforePresent(): waiting %.3fms\n", QpcToMs(wakeAt - now));
+		SleepUntilQpc(wakeAt);
 		return true;
 	}
 
-	return false;
+	return target > now;
+}
+
+// called by render thread while holding the ffmpeg/D3D lock, right before Present()
+void Pacer::sleepUntilPresentTime() {
+	if (m_StreamFps > 60) return;
+	int64_t target = m_LastSyncTarget.load(std::memory_order_acquire);
+	if (target <= 0) return;
+	target += MsToQpc(PRESENT_AFTER_VBLANK_MS);
+	if (target > QpcNow()) {
+		SleepUntilQpc(target);
+	}
+}
+
+UINT Pacer::presentSyncInterval() const {
+	// SyncInterval 1 does not prevent tearing on Xbox One (flip is immediate), and the pacer already
+	// times presents to the vblank, so keep the original unsynced present.
+	return 0;
 }
 
 // called by render thread
